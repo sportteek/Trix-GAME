@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Trix Mini — Telegram WebApp</title>
+<style>
+  :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial; --card-w:56px; --card-h:80px;}
+  body{margin:12px; background:#f6f7fb; color:#111;}
+  header{display:flex;align-items:center;gap:12px;margin-bottom:10px;}
+  h1{font-size:18px;margin:0;}
+  #board{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start;}
+  .panel{background:#fff;border-radius:8px;padding:10px;box-shadow:0 1px 4px rgba(0,0,0,.06);}
+  #tableArea{height:260px; display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;}
+  .seatRow{display:flex;gap:6px;align-items:center;}
+  .hand{display:flex;gap:6px;flex-wrap:nowrap;overflow:auto;padding:6px;}
+  .card{width:var(--card-w);height:var(--card-h);border-radius:6px;border:1px solid #ddd;background:#fff;display:flex;flex-direction:column;justify-content:space-between;padding:6px;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06);cursor:pointer;user-select:none;}
+  .card.dim{opacity:.36;cursor:not-allowed;}
+  .card .suit{font-size:14px;}
+  .center{display:flex;gap:8px;align-items:center;justify-content:center;}
+  #log{height:120px;overflow:auto;font-size:13px;padding:6px;background:#f9fafb;border-radius:6px;border:1px solid #eee;}
+  button{padding:8px 10px;border-radius:6px;border:0;background:#3b82f6;color:white;cursor:pointer;}
+  button.secondary{background:#10b981;}
+  .small{font-size:13px;color:#555;}
+  .playedCard{width:68px;height:96px;border-radius:8px;border:1px solid #ccc;background:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;}
+  .counts{font-size:13px;color:#333;}
+  footer{margin-top:12px;font-size:13px;color:#666;}
+</style>
+</head>
+<body>
+<header>
+  <h1>Trix Mini — Telegram WebApp</h1>
+  <div class="small">Simple 4-player trick game (follow-suit, trick winner)</div>
+</header>
+
+<div id="board">
+  <div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <div>
+        <button id="newGame">New Game</button>
+        <button id="hint" class="secondary">Hint (AI)</button>
+      </div>
+      <div class="counts">Tricks: <span id="trickCount">0</span></div>
+    </div>
+
+    <div id="tableArea">
+      <div class="seatRow" id="north">
+        <div><strong>North (CPU)</strong></div>
+        <div class="counts" id="northCount">13 cards</div>
+      </div>
+
+      <div class="center">
+        <div id="played-1" class="playedCard">—</div>
+        <div id="played-2" class="playedCard">—</div>
+        <div id="played-3" class="playedCard">—</div>
+        <div id="played-0" class="playedCard">—</div>
+      </div>
+
+      <div class="seatRow" id="south">
+        <div><strong>South (You)</strong></div>
+        <div class="counts" id="southCount">13 cards</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div style="margin-bottom:8px;"><strong>Your Hand</strong> (click a card to play)</div>
+    <div id="hand" class="hand" aria-live="polite"></div>
+
+    <div style="margin-top:12px;">
+      <div><strong>Turn:</strong> <span id="turnIndicator">—</span></div>
+      <div id="log" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div>Notes: This is a simplified trick-play engine. Follow-suit is enforced. AI plays first legal card (random). Message me to add full Trix contracts (King, Queens, Collections...).</div>
+</footer>
+
+<script>
+const SUITS = ["♠","♥","♦","♣"];
+const RANKS = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
+function createDeck(){
+  const d=[];
+  for(const s of SUITS) for(const r of RANKS) d.push({suit:s, rank:r, code: r + s});
+  return d;
+}
+function shuffle(a){
+  for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}
+}
+function rankValue(r){ return RANKS.indexOf(r); }
+
+let hands = [[],[],[],[]];
+let trickCount = 0;
+let leader = 0;
+let table = [null,null,null,null];
+let turn = 0;
+const logEl = document.getElementById('log');
+const handEl = document.getElementById('hand');
+const turnIndicator = document.getElementById('turnIndicator');
+const trickCountEl = document.getElementById('trickCount');
+
+function newGame(){
+  const deck = createDeck();
+  shuffle(deck);
+  for(let i=0;i<4;i++) hands[i]=[];
+  for(let i=0;i<52;i++) hands[i%4].push(deck[i]);
+  for(let i=0;i<4;i++){
+    hands[i].sort((a,b)=> SUITS.indexOf(a.suit) - SUITS.indexOf(b.suit) || rankValue(a.rank)-rankValue(b.rank));
+  }
+  trickCount = 0;
+  leader = 0;
+  table = [null,null,null,null];
+  turn = leader;
+  render();
+  log("New game started. You are South (player 0).");
+}
+
+function render(){
+  handEl.innerHTML = "";
+  hands[0].forEach((card,idx)=>{
+    const c = document.createElement('div');
+    c.className = 'card';
+    c.dataset.idx = idx;
+    c.innerHTML = `<div class="rank">${card.rank}</div><div class="suit">${card.suit}</div>`;
+    if(!isLegalPlay(0, card)) c.classList.add('dim');
+    c.onclick = ()=> tryPlay(0, idx);
+    handEl.appendChild(c);
+  });
+  for(let i=0;i<4;i++){
+    const el = document.getElementById('played-'+i);
+    el.textContent = table[i] ? table[i].rank + table[i].suit : '—';
+  }
+  document.getElementById('northCount').textContent = `${hands[1].length} cards`;
+  document.getElementById('southCount').textContent = `${hands[0].length} cards`;
+  turnIndicator.textContent = (turn===0? "You" : `CPU ${turn}`);
+  trickCountEl.textContent = trickCount;
+}
+
+function log(msg){
+  const p = document.createElement('div');
+  p.textContent = msg;
+  logEl.prepend(p);
+}
+
+function isLegalPlay(playerIdx, card){
+  if(turn !== playerIdx) return false;
+  const led = table[leader] ? table[leader].suit : null;
+  if(!led) return true;
+  const hasLed = hands[playerIdx].some(c=>c.suit === led);
+  if(!hasLed) return true;
+  return card.suit === led;
+}
+
+function tryPlay(playerIdx, handPos){
+  if(turn !== playerIdx) return;
+  const card = hands[playerIdx][handPos];
+  if(!isLegalPlay(playerIdx, card)){
+    log("You must follow suit.");
+    return;
+  }
+  playCard(playerIdx, handPos);
+}
+
+function playCard(playerIdx, handPos){
+  const card = hands[playerIdx].splice(handPos,1)[0];
+  table[playerIdx] = card;
+  log(`${playerIdx===0? 'You': 'CPU '+playerIdx} played ${card.rank}${card.suit}`);
+  turn = (playerIdx+1)%4;
+  render();
+  setTimeout(()=> {
+    if(table.filter(Boolean).length === 4){
+      finishTrick();
+    } else {
+      if(turn !== 0){
+        aiMove(turn);
+      }
+    }
+  }, 250);
+}
+
+function aiMove(aiIdx){
+  const led = table[leader] ? table[leader].suit : null;
+  let choice = null;
+  if(!led){
+    choice = Math.floor(Math.random()*hands[aiIdx].length);
+  } else {
+    const idx = hands[aiIdx].findIndex(c=>c.suit===led);
+    if(idx >= 0) choice = idx;
+    else choice = Math.floor(Math.random()*hands[aiIdx].length);
+  }
+  playCard(aiIdx, choice);
+}
+
+function finishTrick(){
+  const ledSuit = table[leader].suit;
+  let winner = leader;
+  let best = table[leader];
+  for(let i=1;i<4;i++){
+    const idx = (leader + i) % 4;
+    const c = table[idx];
+    if(c.suit === ledSuit && rankValue(c.rank) > rankValue(best.rank)){
+      best = c; winner = idx;
+    }
+  }
+  log(`Player ${winner===0? 'You': 'CPU '+winner} wins the trick (${best.rank}${best.suit}).`);
+  trickCount++;
+  table = [null,null,null,null];
+  leader = winner;
+  turn = leader;
+  if(hands.every(h=>h.length===0)){
+    endGame();
+    render();
+    return;
+  }
+  render();
+  if(turn !== 0){
+    setTimeout(()=> aiMove(turn), 400);
+  }
+}
+
+function endGame(){
+  log("Game finished.");
+  log(`Total tricks played: ${trickCount}.`);
+  alert("Game over. This is a simplified demo.");
+}
+
+document.getElementById('hint').onclick = ()=>{
+  const idx = hands[0].findIndex(c=> isLegalPlay(0,c));
+  if(idx>=0) {
+    log(`Hint: play ${hands[0][idx].rank}${hands[0][idx].suit}`);
+  } else log("No legal card found.");
+};
+
+document.getElementById('newGame').onclick = newGame;
+
+newGame();
+</script>
+</body>
+</html>
